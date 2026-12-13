@@ -1,6 +1,6 @@
 //! Czysta logika (bez Windows API) - testowana zwyklym "rustc --test".
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +69,54 @@ impl GrokWatch {
 
 /// Czy tytul okna wyglada na Groka (bez rozrozniania wielkosci liter).
 pub fn is_grok_title(title: &str) -> bool {
-    title.to_lowercase().contains("grok")
+    let t = title.trim().to_lowercase();
+    t.ends_with("grok") || t.contains(" - grok") || t.contains("grok.com")
+}
+
+/// Dane jednego okna, zebrane przez Windows API (albo test).
+#[derive(Clone, Debug, Default)]
+pub struct WinInfo {
+    pub title: String,
+    pub class: String,
+    pub exe: String,
+    pub visible: bool,
+    pub cloaked: bool,
+    pub minimized: bool,
+    pub tool_window: bool,
+    pub app_window: bool,
+    pub has_owner: bool,
+    pub has_caption: bool,
+    pub rect: Rect,
+}
+
+pub fn is_browser_window(class: &str, exe: &str) -> bool {
+    let c = class.to_lowercase();
+    let e = exe.to_lowercase();
+    let e = e.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+    c.starts_with("chrome_widgetwin") || c == "mozillawindowclass" || c == "applicationframewindow"
+        || matches!(e.as_str(), "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "grok.exe")
+}
+
+/// Czy prostokat przecina ktorys z ekranow.
+fn on_any_screen(r: Rect, screens: &[Rect]) -> bool {
+    screens.iter().any(|s| r.x < s.x + s.w && r.x + r.w > s.x && r.y < s.y + s.h && r.y + r.h > s.y)
+}
+
+/// Czy to prawdziwe, widoczne okno aplikacji Grok (a nie ukryte/zasloniete okno w tle).
+/// Zwraca None gdy pasuje, albo powod odrzucenia (do dziennika).
+pub fn grok_reject_reason(w: &WinInfo, screens: &[Rect]) -> Option<&'static str> {
+    if !is_grok_title(&w.title) { return Some("tytul"); }
+    if !w.visible { return Some("niewidoczne"); }
+    if w.cloaked { return Some("zasloniete (cloaked)"); }
+    if w.has_owner { return Some("okno podrzedne"); }
+    if w.tool_window && !w.app_window { return Some("okno narzedziowe"); }
+    if !(w.has_caption || w.app_window) { return Some("bez paska tytulu"); }
+    if !is_browser_window(&w.class, &w.exe) { return Some("nie przegladarka"); }
+    if !w.minimized {
+        if w.rect.w <= 0 || w.rect.h <= 0 { return Some("zerowy rozmiar"); }
+        if !screens.is_empty() && !on_any_screen(w.rect, screens) { return Some("poza ekranem"); }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -133,8 +180,12 @@ mod tests {
     }
     #[test] fn grok_titles() {
         assert!(is_grok_title("Grok"));
-        assert!(is_grok_title("Grok - Google Chrome"));
+        assert!(is_grok_title("Grok - Zbychu - Grok"));
         assert!(is_grok_title("Imagine - grok.com - Google Chrome"));
+        assert!(is_grok_title("  grok  "));
+        assert!(!is_grok_title("Grok - Google Chrome"));
+        assert!(!is_grok_title("Grokipedia - Wikipedia"));
+        assert!(!is_grok_title("grok-folder - Eksplorator plikow"));
         assert!(!is_grok_title("Zasobnik na prompty"));
         assert!(!is_grok_title("YouTube - Google Chrome"));
     }
@@ -147,32 +198,55 @@ pub enum WState { Hidden, HiddenByUser, Shown, Pinned }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WAction { Nothing, Show, Hide }
 
-pub struct Watcher { pub state: WState, last_seen: u64, absence_ms: u64 }
+/// Pokazywanie jest "na zboczu": widzet wyskakuje, gdy Grok przechodzi z "zamkniety" na "otwarty".
+/// Grok liczy sie jako zamkniety po "close_ms" nieobecnosci (ok. 3 s). Chowamy po "absence_ms" (ok. 15 s).
+pub struct Watcher {
+    pub state: WState,
+    absence_ms: u64,
+    close_ms: u64,
+    last_seen: Option<u64>,
+    grok_open: bool,
+}
 
 impl Watcher {
-    pub fn new(state: WState, absence_ms: u64) -> Self { Watcher { state, last_seen: 0, absence_ms } }
+    pub fn new(state: WState, absence_ms: u64, close_ms: u64) -> Self {
+        Watcher { state, absence_ms, close_ms, last_seen: None, grok_open: false }
+    }
     /// Uzytkownik kliknal "Pokaz" (albo uruchomil program recznie): widoczny, dopoki Grok sie nie pojawi i nie zniknie.
     pub fn user_show(&mut self) { if self.state != WState::Shown { self.state = WState::Pinned; } }
-    /// Uzytkownik kliknal "Ukryj": nie pokazuj ponownie, dopoki ten Grok jest otwarty.
+    /// Uzytkownik kliknal "Ukryj": nie pokazuj ponownie, dopoki Grok nie zostanie zamkniety i otwarty na nowo.
     pub fn user_hide(&mut self) { self.state = WState::HiddenByUser; }
 
     pub fn tick(&mut self, now: u64, grok_present: bool, follow_grok: bool) -> WAction {
-        if grok_present { self.last_seen = now; }
+        let mut opened = false;
+        if grok_present {
+            self.last_seen = Some(now);
+            if !self.grok_open { self.grok_open = true; opened = true; }
+        } else if self.grok_open {
+            let gone = self.last_seen.map(|t| now.saturating_sub(t)).unwrap_or(u64::MAX);
+            if gone >= self.close_ms {
+                self.grok_open = false;
+            }
+        }
+        if !follow_grok {
+            if self.state == WState::Shown { self.last_seen = Some(now); }
+            return WAction::Nothing;
+        }
         match self.state {
             WState::Hidden => {
-                if grok_present && follow_grok { self.state = WState::Shown; WAction::Show } else { WAction::Nothing }
+                if opened { self.state = WState::Shown; WAction::Show } else { WAction::Nothing }
             }
             WState::HiddenByUser => {
-                if !grok_present { self.state = WState::Hidden; }
-                WAction::Nothing
+                // ukryty recznie: pokaz dopiero, gdy Grok zostanie otwarty na nowo
+                if opened { self.state = WState::Shown; WAction::Show } else { WAction::Nothing }
             }
             WState::Pinned => {
                 if grok_present { self.state = WState::Shown; }
                 WAction::Nothing
             }
             WState::Shown => {
-                if !follow_grok { self.last_seen = now; return WAction::Nothing; }
-                if !grok_present && now.saturating_sub(self.last_seen) >= self.absence_ms {
+                let gone = self.last_seen.map(|t| now.saturating_sub(t)).unwrap_or(0);
+                if !grok_present && gone >= self.absence_ms {
                     self.state = WState::Hidden; WAction::Hide
                 } else { WAction::Nothing }
             }
@@ -183,8 +257,10 @@ impl Watcher {
 #[cfg(test)]
 mod watcher_tests {
     use super::*;
+    fn w() -> Watcher { Watcher::new(WState::Hidden, 15_000, 3_000) }
+
     #[test] fn shows_when_grok_opens_and_hides_after_15s() {
-        let mut w = Watcher::new(WState::Hidden, 15_000);
+        let mut w = w();
         assert_eq!(w.tick(2_000, false, true), WAction::Nothing);
         assert_eq!(w.tick(4_000, true, true), WAction::Show);
         assert_eq!(w.tick(6_000, true, true), WAction::Nothing);
@@ -194,16 +270,39 @@ mod watcher_tests {
         assert_eq!(w.tick(40_000, false, true), WAction::Nothing);
         assert_eq!(w.tick(42_000, true, true), WAction::Show);
     }
-    #[test] fn user_hide_is_respected_until_grok_closes() {
-        let mut w = Watcher::new(WState::Hidden, 15_000);
+    #[test] fn user_hide_respected_while_same_grok_open() {
+        let mut w = w();
         w.tick(2_000, true, true);
         w.user_hide();
         assert_eq!(w.tick(4_000, true, true), WAction::Nothing);
-        assert_eq!(w.tick(6_000, false, true), WAction::Nothing);
+        assert_eq!(w.tick(6_000, false, true), WAction::Nothing); // 2 s - jeszcze nie zamkniecie
+        assert_eq!(w.tick(6_500, true, true), WAction::Nothing);
+        assert_eq!(w.state, WState::HiddenByUser);
+    }
+    #[test] fn user_hide_then_short_close_then_reopen_shows() {
+        let mut w = w();
+        w.tick(2_000, true, true);
+        w.user_hide();
+        assert_eq!(w.tick(4_000, false, true), WAction::Nothing);
+        assert_eq!(w.tick(7_000, false, true), WAction::Nothing); // 3 s -> Grok zamkniety
         assert_eq!(w.tick(8_000, true, true), WAction::Show);
     }
+    #[test] fn hidden_by_user_without_grok_shows_on_next_open() {
+        let mut w = w();
+        w.user_show();
+        w.user_hide();
+        assert_eq!(w.tick(10_000, false, true), WAction::Nothing);
+        assert_eq!(w.tick(20_000, true, true), WAction::Show);
+    }
+    #[test] fn flicker_under_3s_is_not_reopen() {
+        let mut w = w();
+        assert_eq!(w.tick(2_000, true, true), WAction::Show);
+        w.tick(4_000, false, true);
+        assert_eq!(w.tick(5_000, true, true), WAction::Nothing);
+        assert_eq!(w.state, WState::Shown);
+    }
     #[test] fn manual_show_without_grok_stays() {
-        let mut w = Watcher::new(WState::Hidden, 15_000);
+        let mut w = w();
         w.user_show();
         assert_eq!(w.tick(100_000, false, true), WAction::Nothing);
         assert_eq!(w.state, WState::Pinned);
@@ -212,11 +311,54 @@ mod watcher_tests {
         assert_eq!(w.tick(118_000, false, true), WAction::Hide);
     }
     #[test] fn follow_off_never_hides_or_shows() {
-        let mut w = Watcher::new(WState::Hidden, 15_000);
+        let mut w = w();
         assert_eq!(w.tick(2_000, true, false), WAction::Nothing);
         w.user_show(); w.tick(3_000, true, true);
         assert_eq!(w.tick(90_000, false, false), WAction::Nothing);
         assert_eq!(w.tick(92_000, false, true), WAction::Nothing);
         assert_eq!(w.tick(107_000, false, true), WAction::Hide);
+    }
+    #[test] fn startup_with_grok_already_open_shows() {
+        let mut w = w();
+        assert_eq!(w.tick(2_000, true, true), WAction::Show);
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    const SCREENS: [Rect; 1] = [Rect { x: 0, y: 0, w: 1920, h: 1080 }];
+    fn grok() -> WinInfo {
+        WinInfo { title: "Grok - Zbychu - Grok".into(), class: "Chrome_WidgetWin_1".into(), exe: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe".into(),
+            visible: true, has_caption: true, rect: Rect { x: 100, y: 100, w: 1200, h: 800 }, ..Default::default() }
+    }
+    #[test] fn real_grok_app_window_counts() { assert_eq!(grok_reject_reason(&grok(), &SCREENS), None); }
+    #[test] fn minimized_grok_counts() {
+        let mut g = grok(); g.minimized = true; g.rect = Rect { x: -32000, y: -32000, w: 160, h: 28 };
+        assert_eq!(grok_reject_reason(&g, &SCREENS), None);
+    }
+    #[test] fn cloaked_background_window_ignored() {
+        let mut g = grok(); g.cloaked = true;
+        assert!(grok_reject_reason(&g, &SCREENS).is_some());
+    }
+    #[test] fn tool_owned_zero_offscreen_ignored() {
+        let mut g = grok(); g.tool_window = true; assert!(grok_reject_reason(&g, &SCREENS).is_some());
+        let mut g = grok(); g.has_owner = true; assert!(grok_reject_reason(&g, &SCREENS).is_some());
+        let mut g = grok(); g.rect.w = 0; assert!(grok_reject_reason(&g, &SCREENS).is_some());
+        let mut g = grok(); g.rect = Rect { x: 5000, y: 5000, w: 300, h: 200 }; assert!(grok_reject_reason(&g, &SCREENS).is_some());
+        let mut g = grok(); g.visible = false; assert!(grok_reject_reason(&g, &SCREENS).is_some());
+    }
+    #[test] fn non_browser_ignored_but_firefox_ok() {
+        let mut g = grok(); g.class = "Notepad".into(); g.exe = "notepad.exe".into();
+        assert!(grok_reject_reason(&g, &SCREENS).is_some());
+        let mut g = grok(); g.class = "MozillaWindowClass".into(); g.exe = "firefox.exe".into();
+        assert_eq!(grok_reject_reason(&g, &SCREENS), None);
+        let mut g = grok(); g.title = "grok.com - Mozilla Firefox".into(); g.class = "MozillaWindowClass".into();
+        assert_eq!(grok_reject_reason(&g, &SCREENS), None);
+    }
+    #[test] fn second_monitor_left_of_primary() {
+        let screens = [Rect { x: 0, y: 0, w: 1920, h: 1080 }, Rect { x: -1920, y: 0, w: 1920, h: 1080 }];
+        let mut g = grok(); g.rect = Rect { x: -1800, y: 50, w: 1000, h: 700 };
+        assert_eq!(grok_reject_reason(&g, &screens), None);
     }
 }

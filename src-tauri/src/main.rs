@@ -182,7 +182,7 @@ fn main() {
             follow_grok: AtomicBool::new(true),
             autostart: AtomicBool::new(false),
             grok_seen: AtomicBool::new(false),
-            watcher: Mutex::new(Watcher::new(WState::Hidden, 15_000)),
+            watcher: Mutex::new(Watcher::new(WState::Hidden, 15_000, 3_000)),
             started: Instant::now(),
         })
         .on_window_event(|window, event| {
@@ -202,8 +202,9 @@ fn main() {
             let show_i = MenuItem::with_id(app, "show", "Pokaz", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Ukryj", true, None::<&str>)?;
             let pill_i = MenuItem::with_id(app, "pill", "Zwin do rogu", true, None::<&str>)?;
+            let log_i = MenuItem::with_id(app, "log", "Pokaz dziennik", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Zakoncz", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &hide_i, &pill_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &pill_i, &log_i, &quit_i])?;
             let mut tb = TrayIconBuilder::with_id("zasobnik")
                 .tooltip("Zasobnik na prompty")
                 .menu(&menu)
@@ -212,6 +213,7 @@ fn main() {
                     "show" => user_show(app),
                     "hide" => user_hide(app),
                     "pill" => { user_show(app); apply_mode(app, Mode::Pill); }
+                    "log" => win::open_log(),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -232,10 +234,25 @@ fn main() {
 
             std::thread::spawn(move || {
                 let mut exit_watch = GrokWatch::new(now_ms(&handle), 60_000, 15_000);
+                let mut last_present: Option<bool> = None;
+                win::log_line(&format!("--- start Zasobnik {} ({})", env!("CARGO_PKG_VERSION"),
+                    if launched_by_windows { "uruchomiony z Windows" } else { "uruchomiony recznie" }));
                 loop {
                     std::thread::sleep(Duration::from_millis(2000));
                     let now = now_ms(&handle);
-                    let present = win::grok_window_present();
+                    let scan = win::scan_grok();
+                    let present = scan.present;
+                    if last_present != Some(present) {
+                        let st0 = handle.state::<AppState>();
+                        let mode = st0.watcher.lock().unwrap().state;
+                        win::log_line(&format!("Grok {}: autostart={} razem_z_grokiem={} stan={:?} widzet_widoczny={}",
+                            if present { "OTWARTY" } else { "ZAMKNIETY" },
+                            st0.autostart.load(Ordering::SeqCst), st0.follow_grok.load(Ordering::SeqCst),
+                            mode, st0.shown.load(Ordering::SeqCst)));
+                        if scan.lines.is_empty() { win::log_line("  (brak okien z tytulem Groka)"); }
+                        for l in &scan.lines { win::log_line(&format!("  {}", l)); }
+                        last_present = Some(present);
+                    }
                     let st = handle.state::<AppState>();
                     st.grok_seen.store(present, Ordering::SeqCst);
                     let follow = st.follow_grok.load(Ordering::SeqCst);
@@ -246,14 +263,15 @@ fn main() {
                         let act = st.watcher.lock().unwrap().tick(now, present, follow);
                         let h2 = handle.clone();
                         match act {
-                            WAction::Show => { let _ = handle.run_on_main_thread(move || apply_mode(&h2, Mode::Expanded)); }
-                            WAction::Hide => { let _ = handle.run_on_main_thread(move || hide_widget(&h2)); }
+                            WAction::Show => { win::log_line("  -> pokazuje widzet"); let _ = handle.run_on_main_thread(move || apply_mode(&h2, Mode::Expanded)); }
+                            WAction::Hide => { win::log_line("  -> chowam widzet do zasobnika (Grok zamkniety od 15 s)"); let _ = handle.run_on_main_thread(move || hide_widget(&h2)); }
                             WAction::Nothing => {}
                         }
                     } else {
                         // tryb reczny: zakoncz razem z Grokiem
                         st.watcher.lock().unwrap().tick(now, present, follow);
                         if exit_watch.tick(now, present, follow) == Action::Quit {
+                            win::log_line("  -> koncze program (Grok zamkniety)");
                             handle.exit(0);
                             break;
                         }
