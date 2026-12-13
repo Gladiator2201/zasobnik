@@ -88,6 +88,20 @@ body:not(.mode-pill) #pill{display:none}
   </header>
 
   <div id="scroll">
+    <details class="card" id="guideCard" open>
+      <summary>Ściąga: jak wczytać obrazek w Imagine</summary>
+      <p class="subtitle">Spokojnie, krok po kroku — wszystko masz zawsze pod ręką, Danusiu.</p>
+      <ol class="steps">
+        <li><span class="num">1</span><div><strong>Otwórz Imagine.</strong><span class="step-note">Spokojnie, bez pośpiechu — najpierw wejdź na stronę Imagine.</span></div></li>
+        <li><span class="num">2</span><div><strong>Kliknij znak + (plus).</strong><span class="step-note">Otworzy się menu z opcjami dodania pliku.</span></div></li>
+        <li><span class="num">3</span><div><strong>Przejdź w prawo i kliknij „Prześlij”.</strong><span class="step-note">Po kliknięciu otworzy się okno z folderami Twojego komputera.</span></div></li>
+        <li><span class="num">4</span><div><strong>Znajdź obrazek na komputerze i kliknij go raz.</strong><span class="step-note">Obrazek podświetli się jako wybrany.</span></div></li>
+        <li><span class="num">5</span><div><strong>W prawym dolnym rogu okna kliknij przycisk do wczytania (np. „Otwórz”) albo naciśnij Enter.</strong><span class="step-note">Obrazek wczyta się do Imagine.</span></div></li>
+        <li><span class="num">6</span><div><strong>Skopiuj prompt z zasobnika i wklej go w Imagine.</strong><span class="step-note">Wystarczy kliknąć „Kopiuj”, a w polu tekstowym w Imagine nacisnąć Ctrl + V.</span></div></li>
+      </ol>
+      <div class="tip"><strong>Pamiętaj:</strong> w Grok Imagine wklejaj tylko sam prompt główny — <em>Negative Prompt</em> pomijaj (używaj go wyłącznie w Fooocusie).</div>
+    </details>
+
     <div class="searchbar">
       <input id="searchInput" type="search" placeholder="Szukaj promptu po nazwie albo slowie..." autocomplete="off" />
       <div id="count" aria-live="polite"></div>
@@ -113,19 +127,6 @@ body:not(.mode-pill) #pill{display:none}
 
     <div class="prompt-list" id="promptList"></div>
 
-    <details class="card" id="guideCard">
-      <summary>Ściąga: jak wczytać obrazek w Imagine</summary>
-      <p class="subtitle">Spokojnie, krok po kroku — wszystko masz zawsze pod ręką, Danusiu.</p>
-      <ol class="steps">
-        <li><span class="num">1</span><div><strong>Otwórz Imagine.</strong><span class="step-note">Spokojnie, bez pośpiechu — najpierw wejdź na stronę Imagine.</span></div></li>
-        <li><span class="num">2</span><div><strong>Kliknij znak + (plus).</strong><span class="step-note">Otworzy się menu z opcjami dodania pliku.</span></div></li>
-        <li><span class="num">3</span><div><strong>Przejdź w prawo i kliknij „Prześlij”.</strong><span class="step-note">Po kliknięciu otworzy się okno z folderami Twojego komputera.</span></div></li>
-        <li><span class="num">4</span><div><strong>Znajdź obrazek na komputerze i kliknij go raz.</strong><span class="step-note">Obrazek podświetli się jako wybrany.</span></div></li>
-        <li><span class="num">5</span><div><strong>W prawym dolnym rogu okna kliknij przycisk do wczytania (np. „Otwórz”) albo naciśnij Enter.</strong><span class="step-note">Obrazek wczyta się do Imagine.</span></div></li>
-        <li><span class="num">6</span><div><strong>Skopiuj prompt z zasobnika i wklej go w Imagine.</strong><span class="step-note">Wystarczy kliknąć „Kopiuj”, a w polu tekstowym w Imagine nacisnąć Ctrl + V.</span></div></li>
-      </ol>
-      <div class="tip"><strong>Pamiętaj:</strong> w Grok Imagine wklejaj tylko sam prompt główny — <em>Negative Prompt</em> pomijaj (używaj go wyłącznie w Fooocusie).</div>
-    </details>
 
     <details class="card" id="setCard">
       <summary>Ustawienia i kopia zapasowa</summary>
