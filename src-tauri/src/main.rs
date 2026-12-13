@@ -1,0 +1,269 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod logic;
+mod win;
+
+use logic::{Action, GrokWatch, Mode, WAction, WState, Watcher};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+struct AppState {
+    mode: Mutex<Mode>,
+    shown: AtomicBool,
+    follow_grok: AtomicBool,
+    autostart: AtomicBool,
+    grok_seen: AtomicBool,
+    watcher: Mutex<Watcher>,
+    started: Instant,
+}
+
+fn now_ms(app: &AppHandle) -> u64 {
+    app.state::<AppState>().started.elapsed().as_millis() as u64
+}
+
+fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window("main")
+}
+
+fn raw_hwnd(w: &WebviewWindow) -> Option<*mut std::ffi::c_void> {
+    #[cfg(windows)]
+    { w.hwnd().ok().map(|h| h.0 as *mut std::ffi::c_void) }
+    #[cfg(not(windows))]
+    { let _ = w; None }
+}
+
+/// Punkt odniesienia do wyboru monitora: srodek widocznego okna albo kursor myszy.
+fn anchor_point(w: &WebviewWindow) -> (i32, i32) {
+    if w.is_visible().unwrap_or(false) {
+        if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+            return (p.x + s.width as i32 / 2, p.y + s.height as i32 / 2);
+        }
+    }
+    win::cursor_pos()
+}
+
+fn apply_mode(app: &AppHandle, mode: Mode) {
+    let Some(w) = main_window(app) else { return };
+    let (ax, ay) = anchor_point(&w);
+    let (work, scale) = win::work_area_at(ax, ay);
+    let r = match mode {
+        Mode::Expanded => logic::layout_expanded(work, scale),
+        Mode::Pill => logic::layout_pill(work, scale),
+    };
+    let st = app.state::<AppState>();
+    *st.mode.lock().unwrap() = mode;
+    st.shown.store(true, Ordering::SeqCst);
+    let _ = w.eval(&format!("window.zSetMode && window.zSetMode('{}')", mode.as_str()));
+    let _ = w.unminimize();
+    let _ = w.set_position(PhysicalPosition::new(r.x, r.y));
+    let _ = w.set_size(PhysicalSize::new(r.w as u32, r.h as u32));
+    // drugi raz - gdyby Windows przeskalowal okno po zmianie monitora (inne DPI)
+    let _ = w.set_size(PhysicalSize::new(r.w as u32, r.h as u32));
+    let _ = w.set_position(PhysicalPosition::new(r.x, r.y));
+    let _ = w.show();
+    let _ = w.set_always_on_top(true);
+    if let Some(h) = raw_hwnd(&w) { win::force_topmost(h); }
+    if mode == Mode::Expanded { let _ = w.set_focus(); }
+}
+
+fn hide_widget(app: &AppHandle) {
+    app.state::<AppState>().shown.store(false, Ordering::SeqCst);
+    if let Some(w) = main_window(app) { let _ = w.hide(); }
+}
+
+/// Reczne "Pokaz" (zasobnik systemowy, ponowne uruchomienie programu).
+fn user_show(app: &AppHandle) {
+    app.state::<AppState>().watcher.lock().unwrap().user_show();
+    apply_mode(app, Mode::Expanded);
+}
+
+/// Reczne "Ukryj".
+fn user_hide(app: &AppHandle) {
+    app.state::<AppState>().watcher.lock().unwrap().user_hide();
+    hide_widget(app);
+}
+
+/// Co 2 s: gdy widzet ma byc widoczny - ma byc widoczny i na wierzchu (zwitek nie moze sie schowac).
+fn keep_visible(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if !st.shown.load(Ordering::SeqCst) { return; }
+    let Some(w) = main_window(app) else { return };
+    if w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true) {
+        let mode = *st.mode.lock().unwrap();
+        apply_mode(app, mode);
+        return;
+    }
+    if let Some(h) = raw_hwnd(&w) { win::force_topmost(h); }
+}
+
+#[tauri::command]
+async fn collapse(app: AppHandle) { apply_mode(&app, Mode::Pill); }
+
+#[tauri::command]
+async fn expand(app: AppHandle) { apply_mode(&app, Mode::Expanded); }
+
+#[tauri::command]
+async fn hide(app: AppHandle) { user_hide(&app); }
+
+#[tauri::command]
+fn get_mode(state: tauri::State<AppState>) -> String { state.mode.lock().unwrap().as_str().to_string() }
+
+#[tauri::command]
+fn quit(app: AppHandle) { app.exit(0); }
+
+#[derive(serde::Serialize)]
+struct Settings { autostart: bool, follow_grok: bool, grok_seen: bool }
+
+#[tauri::command]
+fn get_settings(state: tauri::State<AppState>) -> Settings {
+    Settings {
+        autostart: state.autostart.load(Ordering::SeqCst),
+        follow_grok: state.follow_grok.load(Ordering::SeqCst),
+        grok_seen: state.grok_seen.load(Ordering::SeqCst),
+    }
+}
+
+#[tauri::command]
+fn set_follow_grok(state: tauri::State<AppState>, on: bool) { state.follow_grok.store(on, Ordering::SeqCst); }
+
+#[tauri::command]
+fn set_autostart(state: tauri::State<AppState>, on: bool) -> bool {
+    win::set_autostart(on);
+    let now = win::autostart_enabled();
+    state.autostart.store(now, Ordering::SeqCst);
+    now
+}
+
+/// Zapis kopii JSON na Pulpit (Stach zawsze zapisuje na pulpit).
+#[tauri::command]
+fn export_json(app: AppHandle, name: String, contents: String) -> Result<String, String> {
+    let safe: String = name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    let safe = if safe.ends_with(".json") { safe } else { format!("{safe}.json") };
+    let dir = app.path().desktop_dir()
+        .or_else(|_| app.path().document_dir())
+        .map_err(|e| e.to_string())?;
+    let path = dir.join(safe);
+    std::fs::write(&path, contents.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// Pierwsze uruchomienie: wlacz "Uruchamiaj z Windows". Kolejne: odswiez sciezke do exe (gdyby plik przeniesiono).
+fn first_run_autostart(app: &AppHandle) -> bool {
+    let marker = app.path().app_data_dir().ok().map(|d| d.join("pierwsze_uruchomienie.txt"));
+    let first = marker.as_ref().map(|m| !m.exists()).unwrap_or(false);
+    if first {
+        win::set_autostart(true);
+        if let Some(m) = marker {
+            if let Some(p) = m.parent() { let _ = std::fs::create_dir_all(p); }
+            let _ = std::fs::write(m, "ok");
+        }
+    } else if win::autostart_enabled() {
+        win::set_autostart(true);
+    }
+    win::autostart_enabled()
+}
+
+fn main() {
+    let launched_by_windows = std::env::args().any(|a| a == "--autostart");
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // ponowne uruchomienie: nie tworzymy drugiego zasobnika, tylko pokazujemy ten
+            if !argv.iter().any(|a| a == "--autostart") { user_show(app); }
+        }))
+        .manage(AppState {
+            mode: Mutex::new(Mode::Expanded),
+            shown: AtomicBool::new(false),
+            follow_grok: AtomicBool::new(true),
+            autostart: AtomicBool::new(false),
+            grok_seen: AtomicBool::new(false),
+            watcher: Mutex::new(Watcher::new(WState::Hidden, 15_000)),
+            started: Instant::now(),
+        })
+        .on_window_event(|window, event| {
+            // w trybie "z Windows" zamkniecie okna (np. Alt+F4) tylko chowa je do zasobnika
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if app.state::<AppState>().autostart.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    user_hide(app);
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            collapse, expand, hide, get_mode, quit, get_settings, set_follow_grok, set_autostart, export_json
+        ])
+        .setup(move |app| {
+            let show_i = MenuItem::with_id(app, "show", "Pokaz", true, None::<&str>)?;
+            let hide_i = MenuItem::with_id(app, "hide", "Ukryj", true, None::<&str>)?;
+            let pill_i = MenuItem::with_id(app, "pill", "Zwin do rogu", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Zakoncz", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &pill_i, &quit_i])?;
+            let mut tb = TrayIconBuilder::with_id("zasobnik")
+                .tooltip("Zasobnik na prompty")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, ev| match ev.id().as_ref() {
+                    "show" => user_show(app),
+                    "hide" => user_hide(app),
+                    "pill" => { user_show(app); apply_mode(app, Mode::Pill); }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                        user_show(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() { tb = tb.icon(icon.clone()); }
+            tb.build(app)?;
+
+            let handle = app.handle().clone();
+            let auto = first_run_autostart(&handle);
+            handle.state::<AppState>().autostart.store(auto, Ordering::SeqCst);
+            if !launched_by_windows {
+                user_show(&handle);
+            }
+
+            std::thread::spawn(move || {
+                let mut exit_watch = GrokWatch::new(now_ms(&handle), 60_000, 15_000);
+                loop {
+                    std::thread::sleep(Duration::from_millis(2000));
+                    let now = now_ms(&handle);
+                    let present = win::grok_window_present();
+                    let st = handle.state::<AppState>();
+                    st.grok_seen.store(present, Ordering::SeqCst);
+                    let follow = st.follow_grok.load(Ordering::SeqCst);
+                    let watcher_mode = st.autostart.load(Ordering::SeqCst) || launched_by_windows;
+                    if watcher_mode {
+                        // tryb "z Windows": pokaz przy Groku, schowaj do zasobnika po jego zamknieciu
+                        exit_watch = GrokWatch::new(now, 60_000, 15_000);
+                        let act = st.watcher.lock().unwrap().tick(now, present, follow);
+                        let h2 = handle.clone();
+                        match act {
+                            WAction::Show => { let _ = handle.run_on_main_thread(move || apply_mode(&h2, Mode::Expanded)); }
+                            WAction::Hide => { let _ = handle.run_on_main_thread(move || hide_widget(&h2)); }
+                            WAction::Nothing => {}
+                        }
+                    } else {
+                        // tryb reczny: zakoncz razem z Grokiem
+                        st.watcher.lock().unwrap().tick(now, present, follow);
+                        if exit_watch.tick(now, present, follow) == Action::Quit {
+                            handle.exit(0);
+                            break;
+                        }
+                    }
+                    let h3 = handle.clone();
+                    let _ = handle.run_on_main_thread(move || keep_visible(&h3));
+                }
+            });
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("blad uruchomienia zasobnika");
+}

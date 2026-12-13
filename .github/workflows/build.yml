@@ -1,0 +1,35 @@
+name: build-windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node tests/search.test.js
+      - run: rustc --edition 2021 --test src-tauri/src/logic.rs -o logic_test && ./logic_test
+  windows:
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build exe
+        run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+      - name: Rename
+        shell: pwsh
+        run: |
+          Copy-Item src-tauri/target/release/zasobnik.exe Zasobnik.exe
+          Get-Item Zasobnik.exe | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zasobnik-exe
+          path: Zasobnik.exe

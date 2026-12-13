@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Zasobnik na prompty</title>
+<link rel="icon" href="icon.png" />
+<style>
+:root{--bg:#f7f5f0;--card:#fff;--ink:#1f2328;--muted:#5b6168;--border:#e2ddd3;--accent:#2c6e49;--accent-hover:#225638;--accent-soft:#eaf4ee;--warn-bg:#fff8e6;--warn-border:#edd38b;--danger:#b42318;--radius:14px}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:"Segoe UI",system-ui,-apple-system,sans-serif;color:var(--ink);line-height:1.5;font-size:17px;background:transparent;overflow:hidden}
+body.browser{background:var(--bg);overflow:auto}
+[hidden]{display:none!important}
+/* --- pelny widzet --- */
+#app{height:100vh;display:flex;flex-direction:column;background:var(--bg);border:2px solid #1e4d33;border-radius:12px 0 0 12px;overflow:hidden}
+body.browser #app{height:auto;max-width:820px;margin:20px auto;border-radius:14px}
+#bar{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:8px 10px 8px 12px;background:linear-gradient(#3a8c5c,#2c6e49);color:#fff;user-select:none;cursor:default}
+#bar img{width:40px;height:40px;flex:0 0 40px}
+#bar .ttl{flex:1;min-width:0;font-weight:700;font-size:19px;line-height:1.15}
+#bar .ttl small{display:block;font-weight:400;font-size:13px;opacity:.85}
+.barbtn{flex:0 0 auto;width:42px;height:42px;padding:0;border-radius:10px;border:2px solid rgba(255,255,255,.7);background:rgba(255,255,255,.12);color:#fff;font-size:22px;font-weight:700;cursor:pointer;line-height:1}
+.barbtn:hover{background:rgba(255,255,255,.3)}
+body.browser .barbtn{display:none}
+#scroll{flex:1;overflow-y:auto;padding:12px 12px 30px}
+.searchbar{position:sticky;top:-12px;z-index:5;background:var(--bg);padding:6px 0 8px;margin-top:-6px}
+#searchInput{width:100%;font:inherit;font-size:20px;padding:9px 12px;border:3px solid var(--ink);border-radius:10px;background:#fff}
+#searchInput:focus{outline:3px solid #ffc400;outline-offset:1px}
+#count{font-size:14px;color:var(--muted);margin-top:4px;min-height:1.2em}
+details.card,.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;margin:0 0 12px;box-shadow:0 2px 8px rgba(0,0,0,.03)}
+details.card>summary{font-weight:700;font-size:18px;cursor:pointer;list-style:none;padding:2px 0}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary:before{content:"▸ ";color:var(--accent)}
+details.card[open]>summary:before{content:"▾ "}
+details.card[open]>summary{margin-bottom:10px}
+.subtitle{margin:0 0 10px;color:var(--muted);font-size:15px}
+.steps{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+.steps li{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;background:#faf9f6;border:1px solid var(--border);border-radius:10px;font-size:16px}
+.num{flex:0 0 30px;height:30px;border-radius:50%;background:var(--accent);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;font-size:15px}
+.step-note{display:block;color:var(--muted);font-size:14px;margin-top:2px}
+.tip{margin-top:10px;padding:10px 12px;background:var(--warn-bg);border:1px solid var(--warn-border);border-radius:10px;font-size:15px}
+.form-grid{display:grid;gap:10px}
+label{display:block;font-weight:600;margin-bottom:4px;font-size:15px}
+input[type=text],textarea{width:100%;font:inherit;font-size:16px;padding:9px 11px;border:1px solid #cfc9bc;border-radius:10px;background:#fff;color:var(--ink)}
+input[type=text]:focus,textarea:focus{outline:2px solid var(--accent);border-color:var(--accent)}
+textarea{min-height:100px;resize:vertical}
+.btn-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{font:inherit;font-size:16px;font-weight:600;border:none;border-radius:10px;padding:9px 16px;cursor:pointer;transition:background .15s ease,transform .05s ease}
+button:active{transform:translateY(1px)}
+.btn-primary{background:var(--accent);color:#fff}.btn-primary:hover{background:var(--accent-hover)}
+.btn-copy{background:var(--accent-soft);color:var(--accent);border:1px solid #c5e0cf}.btn-copy:hover{background:#d9eee1}
+.btn-copy.copied{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn-danger{background:transparent;color:var(--danger);border:1px solid #f0c7c4;padding:7px 12px;font-size:14px}.btn-danger:hover{background:#fdf2f2}
+.btn-plain{background:#fff;color:var(--ink);border:1px solid #cfc9bc}.btn-plain:hover{background:#f1efe9}
+.prompt-list{display:grid;gap:10px;margin-bottom:12px}
+.prompt-item{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:#fcfbf9}
+.prompt-item:hover{border-color:#b9d8c4}
+.prompt-title{font-weight:700;font-size:17px;margin-bottom:6px}
+.prompt-body{margin:0 0 8px;padding:9px 11px;background:#fff;border:1px solid var(--border);border-radius:8px;font-family:Consolas,"Courier New",monospace;font-size:14px;line-height:1.45;white-space:pre-wrap;word-break:break-word;user-select:all}
+.prompt-body.clamp{max-height:7.4em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent)}
+.more{background:none;border:0;color:var(--accent);padding:2px 4px;font-size:14px;text-decoration:underline}
+mark{background:#ffe066;color:inherit;border-radius:3px;padding:0 1px}
+.empty{color:var(--muted);font-style:italic;margin:6px 0}
+.status-msg{color:var(--accent);font-weight:600;font-size:15px}
+.set-row{display:flex;gap:10px;align-items:flex-start;margin:0 0 10px;font-size:16px}
+.set-row input[type=checkbox]{width:22px;height:22px;margin-top:2px;flex:0 0 22px;accent-color:var(--accent)}
+.set-row small{display:block;color:var(--muted);font-size:13px}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:#bbb;margin-right:6px;vertical-align:-1px}.dot.on{background:#2fb35e}
+footer{text-align:center;color:var(--muted);font-size:13px;margin-top:6px}
+body.browser .app-only{display:none!important}
+/* --- zwitek w rogu --- */
+#pill{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;background:linear-gradient(#3a8c5c,#2c6e49);border:3px solid #fff;border-radius:44px;box-shadow:inset 0 0 0 2px #1e4d33;color:#fff;font-weight:700;font-size:21px;cursor:pointer;user-select:none}
+#pill:hover{background:linear-gradient(#45a06b,#2f7a51)}
+#pill img{width:60px;height:60px}
+body.mode-pill #app{display:none}
+body:not(.mode-pill) #pill{display:none}
+</style>
+</head>
+<body>
+<div id="pill" title="Kliknij, zeby otworzyc zasobnik"><img src="icon.png" alt="" /><span>Prompty</span></div>
+
+<div id="app">
+  <header id="bar" title="Kliknij dwa razy, zeby zwinac do prawego dolnego rogu">
+    <img src="icon.png" alt="" />
+    <div class="ttl">Zasobnik na prompty<small class="app-only">2 x klik tutaj = zwin do rogu</small></div>
+    <button class="barbtn" id="btnPill" type="button" title="Zwin do prawego dolnego rogu">&#9662;</button>
+    <button class="barbtn" id="btnClose" type="button" title="Schowaj">&#10005;</button>
+  </header>
+
+  <div id="scroll">
+    <div class="searchbar">
+      <input id="searchInput" type="search" placeholder="Szukaj promptu po nazwie albo slowie..." autocomplete="off" />
+      <div id="count" aria-live="polite"></div>
+    </div>
+
+    <details class="card" id="addCard">
+      <summary>Dodaj nowy prompt do zasobnika</summary>
+      <div class="form-grid">
+        <div>
+          <label for="promptTitle">Nazwa promptu (żeby łatwo go później znaleźć)</label>
+          <input id="promptTitle" type="text" placeholder="np. Blondynka w sepii — styl Bułhaka" />
+        </div>
+        <div>
+          <label for="promptText">Treść promptu od Marysi</label>
+          <textarea id="promptText" placeholder="Wklej tutaj prompt..."></textarea>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn-primary" id="saveBtn">Zapisz prompt</button>
+          <span class="status-msg" id="saveStatus" aria-live="polite"></span>
+        </div>
+      </div>
+    </details>
+
+    <div class="prompt-list" id="promptList"></div>
+
+    <details class="card" id="guideCard">
+      <summary>Ściąga: jak wczytać obrazek w Imagine</summary>
+      <p class="subtitle">Spokojnie, krok po kroku — wszystko masz zawsze pod ręką, Danusiu.</p>
+      <ol class="steps">
+        <li><span class="num">1</span><div><strong>Otwórz Imagine.</strong><span class="step-note">Spokojnie, bez pośpiechu — najpierw wejdź na stronę Imagine.</span></div></li>
+        <li><span class="num">2</span><div><strong>Kliknij znak + (plus).</strong><span class="step-note">Otworzy się menu z opcjami dodania pliku.</span></div></li>
+        <li><span class="num">3</span><div><strong>Przejdź w prawo i kliknij „Prześlij”.</strong><span class="step-note">Po kliknięciu otworzy się okno z folderami Twojego komputera.</span></div></li>
+        <li><span class="num">4</span><div><strong>Znajdź obrazek na komputerze i kliknij go raz.</strong><span class="step-note">Obrazek podświetli się jako wybrany.</span></div></li>
+        <li><span class="num">5</span><div><strong>W prawym dolnym rogu okna kliknij przycisk do wczytania (np. „Otwórz”) albo naciśnij Enter.</strong><span class="step-note">Obrazek wczyta się do Imagine.</span></div></li>
+        <li><span class="num">6</span><div><strong>Skopiuj prompt z zasobnika i wklej go w Imagine.</strong><span class="step-note">Wystarczy kliknąć „Kopiuj”, a w polu tekstowym w Imagine nacisnąć Ctrl + V.</span></div></li>
+      </ol>
+      <div class="tip"><strong>Pamiętaj:</strong> w Grok Imagine wklejaj tylko sam prompt główny — <em>Negative Prompt</em> pomijaj (używaj go wyłącznie w Fooocusie).</div>
+    </details>
+
+    <details class="card" id="setCard">
+      <summary>Ustawienia i kopia zapasowa</summary>
+      <div class="app-only">
+        <label class="set-row"><input type="checkbox" id="optAuto" /><span>Uruchamiaj z Windows<small>Zasobnik czeka przy zegarze i sam się pokazuje, gdy otworzysz Groka. Po zamknięciu Groka chowa się z powrotem.</small></span></label>
+        <label class="set-row"><input type="checkbox" id="optFollow" /><span>Pokazuj i chowaj razem z Grokiem<small>Wyłącz, jeśli zasobnik ma zostać na ekranie także bez Groka.</small></span></label>
+        <p class="set-row" style="font-size:15px"><span><span class="dot" id="grokDot"></span><span id="grokTxt">Sprawdzam, czy Grok jest otwarty...</span></span></p>
+      </div>
+      <div class="btn-row" style="margin-bottom:8px">
+        <button type="button" class="btn-plain" id="exportBtn">Zapisz kopię (JSON)</button>
+        <button type="button" class="btn-plain" id="importBtn">Wczytaj kopię (JSON)</button>
+        <input type="file" id="importFile" accept=".json,application/json" hidden />
+      </div>
+      <p class="status-msg" id="ioStatus" aria-live="polite"></p>
+      <div class="btn-row app-only"><button type="button" class="btn-danger" id="quitBtn">Zakończ program</button></div>
+      <footer>Zasobnik zapisuje Twoje prompty automatycznie na tym komputerze.</footer>
+    </details>
+  </div>
+</div>
+<script src="search.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
