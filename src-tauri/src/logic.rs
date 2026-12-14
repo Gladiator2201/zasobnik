@@ -22,12 +22,43 @@ pub fn layout_expanded(work: Rect, scale: f64) -> Rect {
     Rect { x: work.x + work.w - w, y: work.y, w, h: work.h }
 }
 
-/// Zwitek: podwojna srednia ikona (2:1) w prawym dolnym rogu obszaru roboczego.
+/// Zwitek: 3/4 dawnej wielkosci (dawniej 176x88), czyli 132x66 logicznych pikseli, proporcja 2:1.
+pub fn pill_size(scale: f64) -> (i32, i32) {
+    ((132.0 * scale).round() as i32, (66.0 * scale).round() as i32)
+}
+
+/// Domyslnie: prawy GORNY rog obszaru roboczego (nie zaslania przyciskow na dole Imagine).
 pub fn layout_pill(work: Rect, scale: f64) -> Rect {
-    let w = (176.0 * scale).round() as i32;
-    let h = (88.0 * scale).round() as i32;
+    let (w, h) = pill_size(scale);
     let m = (10.0 * scale).round() as i32;
-    Rect { x: work.x + work.w - w - m, y: work.y + work.h - h - m, w, h }
+    Rect { x: work.x + work.w - w - m, y: work.y + m, w, h }
+}
+
+/// Czy punkt lezy w prostokacie.
+pub fn contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// Przesun zwitek tak, zeby caly miescil sie w obszarze roboczym.
+pub fn clamp_pill(x: i32, y: i32, w: i32, h: i32, work: Rect) -> (i32, i32) {
+    let max_x = (work.x + work.w - w).max(work.x);
+    let max_y = (work.y + work.h - h).max(work.y);
+    (x.clamp(work.x, max_x), y.clamp(work.y, max_y))
+}
+
+/// Zapisana pozycja zwitka: musi lezec na ktoryms ekranie (srodek zwitka), inaczej None = domyslny rog.
+/// "works" to obszary robocze wszystkich monitorow.
+pub fn place_saved_pill(saved: (i32, i32), w: i32, h: i32, screens: &[Rect], works: &[Rect]) -> Option<(i32, i32)> {
+    let (cx, cy) = (saved.0 + w / 2, saved.1 + h / 2);
+    let idx = screens.iter().position(|s| contains(*s, cx, cy))?;
+    let work = works.get(idx).copied().or_else(|| works.first().copied())?;
+    Some(clamp_pill(saved.0, saved.1, w, h, work))
+}
+
+/// Prog przeciagniecia: ruch mniejszy niz ~5 px logicznych to klikniecie.
+pub fn is_drag(dx: i32, dy: i32, scale: f64) -> bool {
+    let t = (5.0 * scale).round().max(3.0) as i32;
+    dx.abs() >= t || dy.abs() >= t
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,12 +172,33 @@ mod tests {
         let r = layout_expanded(Rect { x: 0, y: 0, w: 300, h: 500 }, 1.0);
         assert_eq!(r.w, 300); assert_eq!(r.x, 0);
     }
-    #[test] fn pill_bottom_right() {
+    #[test] fn pill_top_right_three_quarters() {
         let r = layout_pill(FHD, 1.0);
-        assert_eq!(r, Rect { x: 1920 - 176 - 10, y: 1040 - 88 - 10, w: 176, h: 88 });
+        assert_eq!(r, Rect { x: 1920 - 132 - 10, y: 10, w: 132, h: 66 });
         assert_eq!(r.w, r.h * 2);
+        assert_eq!(pill_size(1.0), (132, 66)); // 3/4 z 176x88
         let r = layout_pill(Rect { x: -1280, y: 100, w: 1280, h: 984 }, 1.25);
-        assert_eq!(r.x + r.w + 13, 0); assert_eq!(r.y + r.h + 13, 1084);
+        assert_eq!(r.x + r.w + 13, 0); assert_eq!(r.y, 100 + 13);
+        assert_eq!((r.w, r.h), (165, 83));
+    }
+    #[test] fn pill_clamp_and_saved_position() {
+        let screens = [Rect { x: 0, y: 0, w: 1920, h: 1080 }, Rect { x: -1920, y: 0, w: 1920, h: 1080 }];
+        let works = [FHD, Rect { x: -1920, y: 0, w: 1920, h: 1040 }];
+        assert_eq!(place_saved_pill((500, 300), 132, 66, &screens, &works), Some((500, 300)));
+        assert_eq!(place_saved_pill((-1500, 200), 132, 66, &screens, &works), Some((-1500, 200)));
+        // czesciowo poza ekranem -> dosuniete do obszaru roboczego
+        assert_eq!(place_saved_pill((1850, 1020), 132, 66, &screens, &works), Some((1920 - 132, 1040 - 66)));
+        // poza wszystkimi ekranami -> brak (domyslny prawy gorny rog)
+        assert_eq!(place_saved_pill((4000, 300), 132, 66, &screens, &works), None);
+        assert_eq!(place_saved_pill((-100, -500), 132, 66, &screens, &works), None);
+    }
+    #[test] fn drag_threshold() {
+        assert!(!is_drag(2, 2, 1.0));
+        assert!(!is_drag(4, 0, 1.0));
+        assert!(is_drag(5, 0, 1.0));
+        assert!(is_drag(0, -6, 1.0));
+        assert!(!is_drag(6, 0, 1.5));
+        assert!(is_drag(8, 0, 1.5));
     }
     #[test] fn watch_quits_after_grok_closed() {
         let mut g = GrokWatch::new(0, 60_000, 15_000);

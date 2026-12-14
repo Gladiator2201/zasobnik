@@ -140,7 +140,35 @@
   function collapse() { if (!inApp) return; window.zSetMode("pill"); invoke("collapse"); }
   function expand() { window.zSetMode("expanded"); invoke("expand"); }
   // jeden klik w zwitek = otworz
-  $("pill").addEventListener("click", expand);
+  // zwitek: zwykly klik = otworz panel; przeciagniecie (ruch >= ~5 px) = przesun zwitek, bez otwierania
+  (function () {
+    var pill = $("pill"), down = false, dragged = false, sx = 0, sy = 0;
+    if (!inApp) { pill.addEventListener("click", expand); return; }
+    pill.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0) return;
+      down = true; dragged = false; sx = e.screenX; sy = e.screenY;
+      try { pill.setPointerCapture(e.pointerId); } catch (x) {}
+      invoke("pill_press");
+      e.preventDefault();
+    });
+    pill.addEventListener("pointermove", function (e) {
+      if (!down) return;
+      if (Math.abs(e.screenX - sx) >= 3 || Math.abs(e.screenY - sy) >= 3) invoke("pill_drag");
+    });
+    function finish(e, cancelled) {
+      if (!down) return;
+      down = false;
+      try { pill.releasePointerCapture(e.pointerId); } catch (x) {}
+      invoke("pill_release").then(function (wasDrag) {
+        dragged = !!wasDrag;
+        if (!wasDrag && !cancelled) expand();
+      });
+    }
+    pill.addEventListener("pointerup", function (e) { finish(e, false); });
+    pill.addEventListener("pointercancel", function (e) { finish(e, true); });
+    pill.addEventListener("click", function (e) { e.preventDefault(); });
+    pill.addEventListener("dragstart", function (e) { e.preventDefault(); });
+  })();
   // dwa kliki w pasek albo tlo (nie w pola tekstowe i przyciski) = zwin do rogu
   document.addEventListener("dblclick", function (e) {
     if (!inApp || document.body.classList.contains("mode-pill")) return;

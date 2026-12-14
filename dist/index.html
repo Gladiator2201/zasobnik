@@ -69,15 +69,15 @@ mark{background:#ffe066;color:inherit;border-radius:3px;padding:0 1px}
 footer{text-align:center;color:var(--muted);font-size:13px;margin-top:6px}
 body.browser .app-only{display:none!important}
 /* --- zwitek w rogu --- */
-#pill{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;background:linear-gradient(#3a8c5c,#2c6e49);border:3px solid #fff;border-radius:44px;box-shadow:inset 0 0 0 2px #1e4d33;color:#fff;font-weight:700;font-size:21px;cursor:pointer;user-select:none}
+#pill{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:6px;background:linear-gradient(#3a8c5c,#2c6e49);border:2px solid #fff;border-radius:33px;box-shadow:inset 0 0 0 2px #1e4d33;color:#fff;font-weight:700;font-size:16px;cursor:pointer;user-select:none;touch-action:none}
 #pill:hover{background:linear-gradient(#45a06b,#2f7a51)}
-#pill img{width:60px;height:60px}
+#pill img{width:45px;height:45px;-webkit-user-drag:none;pointer-events:none}
 body.mode-pill #app{display:none}
 body:not(.mode-pill) #pill{display:none}
 </style>
 </head>
 <body>
-<div id="pill" title="Kliknij, zeby otworzyc zasobnik"><img src="icon.png" alt="" /><span>Prompty</span></div>
+<div id="pill" title="Kliknij, zeby otworzyc zasobnik. Przeciagnij, zeby przesunac."><img src="icon.png" alt="" /><span>Prompty</span></div>
 
 <div id="app">
   <header id="bar" title="Kliknij dwa razy, zeby zwinac do prawego dolnego rogu">

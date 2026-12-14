@@ -19,6 +19,48 @@ struct AppState {
     grok_seen: AtomicBool,
     watcher: Mutex<Watcher>,
     started: Instant,
+    /// zapamietana pozycja zwitka (lewy gorny rog, piksele fizyczne); None = prawy gorny rog
+    pill_pos: Mutex<Option<(i32, i32)>>,
+    drag: Mutex<Option<DragState>>,
+}
+
+struct DragState {
+    cursor: (i32, i32),
+    origin: (i32, i32),
+    moved: bool,
+}
+
+fn pill_pos_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok().map(|d| d.join("zwitek_pozycja.txt"))
+}
+
+fn load_pill_pos(app: &AppHandle) -> Option<(i32, i32)> {
+    let s = std::fs::read_to_string(pill_pos_file(app)?).ok()?;
+    let mut it = s.split_whitespace();
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+fn save_pill_pos(app: &AppHandle, pos: Option<(i32, i32)>) {
+    let Some(f) = pill_pos_file(app) else { return };
+    match pos {
+        Some((x, y)) => {
+            if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+            let _ = std::fs::write(f, format!("{} {}", x, y));
+        }
+        None => { let _ = std::fs::remove_file(f); }
+    }
+}
+
+/// Gdzie postawic zwitek: zapamietana pozycja (dosunieta do ekranu) albo prawy gorny rog.
+fn pill_rect(saved: Option<(i32, i32)>, work: logic::Rect, scale: f64) -> logic::Rect {
+    let def = logic::layout_pill(work, scale);
+    if let Some(s) = saved {
+        let (screens, works) = win::all_monitors();
+        if let Some((x, y)) = logic::place_saved_pill(s, def.w, def.h, &screens, &works) {
+            return logic::Rect { x, y, w: def.w, h: def.h };
+        }
+    }
+    def
 }
 
 fn now_ms(app: &AppHandle) -> u64 {
@@ -52,7 +94,10 @@ fn apply_mode(app: &AppHandle, mode: Mode) {
     let (work, scale) = win::work_area_at(ax, ay);
     let r = match mode {
         Mode::Expanded => logic::layout_expanded(work, scale),
-        Mode::Pill => logic::layout_pill(work, scale),
+        Mode::Pill => {
+            let saved = *app.state::<AppState>().pill_pos.lock().unwrap();
+            pill_rect(saved, work, scale)
+        }
     };
     let st = app.state::<AppState>();
     *st.mode.lock().unwrap() = mode;
@@ -105,6 +150,59 @@ async fn collapse(app: AppHandle) { apply_mode(&app, Mode::Pill); }
 
 #[tauri::command]
 async fn expand(app: AppHandle) { apply_mode(&app, Mode::Expanded); }
+
+/// Nacisniecie myszy na zwitku: zapamietaj punkt startu.
+#[tauri::command]
+fn pill_press(app: AppHandle) {
+    let Some(w) = main_window(&app) else { return };
+    let origin = w.outer_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
+    *app.state::<AppState>().drag.lock().unwrap() = Some(DragState { cursor: win::cursor_pos(), origin, moved: false });
+}
+
+/// Ruch myszy z wcisnietym przyciskiem: po przekroczeniu progu przesuwaj zwitek za kursorem.
+#[tauri::command]
+fn pill_drag(app: AppHandle) {
+    let st = app.state::<AppState>();
+    let Some(w) = main_window(&app) else { return };
+    let cur = win::cursor_pos();
+    let mut d = st.drag.lock().unwrap();
+    let Some(ds) = d.as_mut() else { return };
+    let (dx, dy) = (cur.0 - ds.cursor.0, cur.1 - ds.cursor.1);
+    let scale = w.scale_factor().unwrap_or(1.0);
+    if !ds.moved && !logic::is_drag(dx, dy, scale) { return; }
+    ds.moved = true;
+    let (w0, h0) = w.outer_size().map(|s| (s.width as i32, s.height as i32)).unwrap_or((132, 66));
+    let (work, _) = win::work_area_at(cur.0, cur.1);
+    let (x, y) = logic::clamp_pill(ds.origin.0 + dx, ds.origin.1 + dy, w0, h0, work);
+    let _ = w.set_position(PhysicalPosition::new(x, y));
+}
+
+/// Puszczenie myszy: zwraca true, gdy zwitek byl przeciagany (wtedy NIE otwieramy panelu).
+#[tauri::command]
+fn pill_release(app: AppHandle) -> bool {
+    let st = app.state::<AppState>();
+    let ds = st.drag.lock().unwrap().take();
+    let Some(ds) = ds else { return false };
+    if !ds.moved { return false; }
+    if let Some(w) = main_window(&app) {
+        if let Ok(p) = w.outer_position() {
+            *st.pill_pos.lock().unwrap() = Some((p.x, p.y));
+            save_pill_pos(&app, Some((p.x, p.y)));
+            win::log_line(&format!("zwitek przesuniety na ({}, {})", p.x, p.y));
+        }
+    }
+    true
+}
+
+/// "Zwitek do rogu": zapomnij zapamietana pozycje i wroc do prawego gornego rogu.
+fn reset_pill_pos(app: &AppHandle) {
+    *app.state::<AppState>().pill_pos.lock().unwrap() = None;
+    save_pill_pos(app, None);
+    let st = app.state::<AppState>();
+    if st.shown.load(Ordering::SeqCst) && *st.mode.lock().unwrap() == Mode::Pill {
+        apply_mode(app, Mode::Pill);
+    }
+}
 
 #[tauri::command]
 async fn hide(app: AppHandle) { user_hide(&app); }
@@ -182,6 +280,8 @@ fn main() {
             follow_grok: AtomicBool::new(true),
             autostart: AtomicBool::new(false),
             grok_seen: AtomicBool::new(false),
+            pill_pos: Mutex::new(None),
+            drag: Mutex::new(None),
             watcher: Mutex::new(Watcher::new(WState::Hidden, 15_000, 3_000)),
             started: Instant::now(),
         })
@@ -196,15 +296,16 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            collapse, expand, hide, get_mode, quit, get_settings, set_follow_grok, set_autostart, export_json
+            collapse, expand, hide, get_mode, quit, get_settings, set_follow_grok, set_autostart, export_json, pill_press, pill_drag, pill_release
         ])
         .setup(move |app| {
             let show_i = MenuItem::with_id(app, "show", "Pokaz", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Ukryj", true, None::<&str>)?;
             let pill_i = MenuItem::with_id(app, "pill", "Zwin do rogu", true, None::<&str>)?;
+            let reset_i = MenuItem::with_id(app, "reset_pill", "Zwitek do rogu", true, None::<&str>)?;
             let log_i = MenuItem::with_id(app, "log", "Pokaz dziennik", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Zakoncz", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &hide_i, &pill_i, &log_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &pill_i, &reset_i, &log_i, &quit_i])?;
             let mut tb = TrayIconBuilder::with_id("zasobnik")
                 .tooltip("Zasobnik na prompty")
                 .menu(&menu)
@@ -213,6 +314,7 @@ fn main() {
                     "show" => user_show(app),
                     "hide" => user_hide(app),
                     "pill" => { user_show(app); apply_mode(app, Mode::Pill); }
+                    "reset_pill" => reset_pill_pos(app),
                     "log" => win::open_log(),
                     "quit" => app.exit(0),
                     _ => {}
@@ -226,6 +328,8 @@ fn main() {
             tb.build(app)?;
 
             let handle = app.handle().clone();
+            let saved = load_pill_pos(&handle);
+            *handle.state::<AppState>().pill_pos.lock().unwrap() = saved;
             let auto = first_run_autostart(&handle);
             handle.state::<AppState>().autostart.store(auto, Ordering::SeqCst);
             if !launched_by_windows {

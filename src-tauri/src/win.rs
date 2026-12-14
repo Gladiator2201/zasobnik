@@ -126,6 +126,28 @@ mod imp {
         1
     }
 
+    unsafe extern "system" fn work_cb(m: HMONITOR, _dc: HDC, _r: *mut RECT, lparam: LPARAM) -> BOOL {
+        let v = &mut *(lparam as *mut Vec<Rect>);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(m, &mut mi) != 0 {
+            let w = mi.rcWork;
+            v.push(Rect { x: w.left, y: w.top, w: w.right - w.left, h: w.bottom - w.top });
+        }
+        1
+    }
+
+    /// Prostokaty wszystkich monitorow i ich obszary robocze (w tej samej kolejnosci).
+    pub fn all_monitors() -> (Vec<Rect>, Vec<Rect>) {
+        let mut screens: Vec<Rect> = Vec::new();
+        let mut works: Vec<Rect> = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(monitor_cb), &mut screens as *mut Vec<Rect> as LPARAM);
+            EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(work_cb), &mut works as *mut Vec<Rect> as LPARAM);
+        }
+        (screens, works)
+    }
+
     pub fn scan_grok() -> GrokScan {
         let mut screens: Vec<Rect> = Vec::new();
         unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(monitor_cb), &mut screens as *mut Vec<Rect> as LPARAM) };
@@ -208,6 +230,7 @@ mod imp {
     use super::Rect;
     pub fn cursor_pos() -> (i32, i32) { (0, 0) }
     pub fn work_area_at(_x: i32, _y: i32) -> (Rect, f64) { (Rect { x: 0, y: 0, w: 1920, h: 1040 }, 1.0) }
+    pub fn all_monitors() -> (Vec<Rect>, Vec<Rect>) { let r = Rect { x: 0, y: 0, w: 1920, h: 1080 }; (vec![r], vec![Rect { h: 1040, ..r }]) }
     #[derive(Clone, Debug)]
     pub struct GrokScan { pub present: bool, pub lines: Vec<String> }
     pub fn scan_grok() -> GrokScan { GrokScan { present: true, lines: vec![] } }
